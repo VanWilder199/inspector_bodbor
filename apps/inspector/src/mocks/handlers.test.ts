@@ -90,14 +90,20 @@ describe('создание отчёта', () => {
     expect(blank.fieldErrors).toEqual({ avbyUrl: 'must not be blank' });
   });
 
-  it('забаненный не может создавать, а pending — может (BE-3)', async () => {
+  it('pending и banned не могут создавать отчёты', async () => {
     mockControl.setInspector('pending');
-    await expect(inspectorApi.createReport(AVBY_URL)).resolves.toHaveProperty('reportId');
+    const pending = await catchApiError(inspectorApi.createReport(AVBY_URL));
+    expect([pending.status, pending.errorCode]).toEqual([403, 'INSPECTOR_NOT_VERIFIED']);
 
     mockControl.setInspector('banned');
     const err = await catchApiError(inspectorApi.createReport(AVBY_URL));
     expect(err.status).toBe(403);
     expect(err.errorCode).toBe('INSPECTOR_BANNED');
+  });
+
+  it('регистрация требует телефон +375 и 9 цифр, непустой корректный email', async () => {
+    const invalid = await catchApiError(inspectorApi.register({ fullName: 'Иван', phone: '+375 291234567', email: '' }));
+    expect(invalid.fieldErrors).toMatchObject({ phone: expect.any(String), email: 'must not be blank' });
   });
 
   it('форсированные ошибки парсера av.by', async () => {
@@ -109,6 +115,19 @@ describe('создание отчёта', () => {
 });
 
 describe('чтение отчёта', () => {
+  it('pending не может читать отчёты, verified может', async () => {
+    mockControl.setInspector('pending');
+    const err = await catchApiError(inspectorApi.getReport(DRAFT_REPORT_ID));
+    expect([err.status, err.errorCode]).toEqual([403, 'INSPECTOR_NOT_VERIFIED']);
+    mockControl.setInspector('verified');
+    await expect(inspectorApi.getReport(DRAFT_REPORT_ID)).resolves.toHaveProperty('id', DRAFT_REPORT_ID);
+  });
+
+  it('pending получает 403 и на будущий GET списка отчётов', async () => {
+    mockControl.setInspector('pending');
+    const err = await catchApiError(apiFetch('/inspector/reports'));
+    expect([err.status, err.errorCode]).toEqual([403, 'INSPECTOR_NOT_VERIFIED']);
+  });
   it('чужой — 403, несуществующий — 404, мягко удалённый админом — 404', async () => {
     expect((await catchApiError(inspectorApi.getReport(FOREIGN_REPORT_ID))).errorCode).toBe('REPORT_ACCESS_DENIED');
     expect((await catchApiError(inspectorApi.getReport(uuid(999)))).errorCode).toBe('REPORT_NOT_FOUND');
@@ -202,6 +221,33 @@ describe('секции, ЛКП, заключение', () => {
 });
 
 describe('медиа', () => {
+  it('pending и banned получают соответствующие 403 на presign', async () => {
+    mockControl.setInspector('pending');
+    const pending = await catchApiError(inspectorApi.presignedUrl(DRAFT_REPORT_ID, { fileName: 'a.jpg', contentType: 'image/jpeg' }));
+    expect([pending.status, pending.errorCode]).toEqual([403, 'INSPECTOR_NOT_VERIFIED']);
+    mockControl.setInspector('banned');
+    const banned = await catchApiError(inspectorApi.presignedUrl(DRAFT_REPORT_ID, { fileName: 'a.jpg', contentType: 'image/jpeg' }));
+    expect([banned.status, banned.errorCode]).toEqual([403, 'INSPECTOR_BANNED']);
+  });
+
+  it('передаёт имя файла в s3Key и confirm использует s3key со строчной k и kind', async () => {
+    const result = await uploadMedia(DRAFT_REPORT_ID, null, 'client-name.jpg', 'image/jpeg');
+    expect(result).toBe(`reports/${DRAFT_REPORT_ID}/client-name.jpg`);
+    expect((await inspectorApi.getReport(DRAFT_REPORT_ID)).globalMedia).toContainEqual(expect.objectContaining({ s3Key: result, kind: 'PHOTO' }));
+  });
+
+  it('confirm отклоняет файл свыше лимита фото или видео как MEDIA_TOO_LARGE', async () => {
+    for (const [fileName, contentType, kind, size] of [
+      ['large.jpg', 'image/jpeg', 'PHOTO', 20 * 1024 * 1024 + 1],
+      ['large.mp4', 'video/mp4', 'VIDEO', 1024 * 1024 * 1024 + 1],
+    ] as const) {
+      const { uploadUrl, s3Key } = await inspectorApi.presignedUrl(DRAFT_REPORT_ID, { fileName, contentType });
+      const response = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': contentType }, body: new Blob([new Uint8Array(size)]) });
+      expect(response.status).toBe(200);
+      const err = await catchApiError(inspectorApi.confirmUpload(DRAFT_REPORT_ID, { sectionId: null, s3key: s3Key, kind }));
+      expect([err.status, err.errorCode]).toEqual([400, 'MEDIA_TOO_LARGE']);
+    }
+  });
   it('presigned: ключ секции и глобальный ключ, ответ содержит s3Key', async () => {
     const report = await inspectorApi.getReport(DRAFT_REPORT_ID);
     const sectionId = sectionOf(report, 'EXTERIOR').id;
@@ -247,26 +293,52 @@ describe('медиа', () => {
     expect(after.globalMedia).toMatchObject([{ kind: 'VIDEO', s3Key: videoKey, status: 'pending' }]);
   });
 
-  it('confirm не идемпотентен: повтор создаёт вторую запись', async () => {
+  it('confirm идемпотентен по s3key и назначает возрастающий orderNo', async () => {
     const { uploadUrl, s3Key } = await inspectorApi.presignedUrl(DRAFT_REPORT_ID, { fileName: 'twice.jpg', contentType: 'image/jpeg' });
     await putToS3(uploadUrl, 'image/jpeg');
     await inspectorApi.confirmUpload(DRAFT_REPORT_ID, { sectionId: null, s3key: s3Key, kind: 'PHOTO' });
     await inspectorApi.confirmUpload(DRAFT_REPORT_ID, { sectionId: null, s3key: s3Key, kind: 'PHOTO' });
+    const second = await uploadMedia(DRAFT_REPORT_ID, null, 'second.jpg', 'image/jpeg');
 
     const report = await inspectorApi.getReport(DRAFT_REPORT_ID);
-    expect(report.globalMedia.filter((media) => media.s3Key === s3Key)).toHaveLength(2);
+    expect(report.globalMedia.filter((media) => media.s3Key === s3Key)).toHaveLength(1);
+    expect(report.globalMedia.find((media) => media.s3Key === s3Key)?.orderNo).toBe(0);
+    expect(report.globalMedia.find((media) => media.s3Key === second)?.orderNo).toBe(1);
   });
 
-  it('медиа-эндпоинты не проверяют владельца и статус отчёта (BE-9)', async () => {
-    const { s3Key } = await inspectorApi.presignedUrl(FOREIGN_REPORT_ID, { fileName: 'x.jpg', contentType: 'image/jpeg' });
-    expect(s3Key).toContain(FOREIGN_REPORT_ID);
+  it('presign проверяет владельца и существование отчёта', async () => {
+    const foreign = await catchApiError(inspectorApi.presignedUrl(FOREIGN_REPORT_ID, { fileName: 'x.jpg', contentType: 'image/jpeg' }));
+    expect(foreign.errorCode).toBe('REPORT_ACCESS_DENIED');
+    const missing = await catchApiError(inspectorApi.presignedUrl(uuid(999), { fileName: 'x.jpg', contentType: 'image/jpeg' }));
+    expect(missing.errorCode).toBe('REPORT_NOT_FOUND');
   });
 
-  it('confirm в несуществующий отчёт → 500 (нарушение внешнего ключа)', async () => {
-    const { uploadUrl, s3Key } = await inspectorApi.presignedUrl(uuid(999), { fileName: 'x.jpg', contentType: 'image/jpeg' });
+  it('presign проверяет принадлежность sectionId текущему редактируемому отчёту', async () => {
+    const report = await inspectorApi.getReport(DRAFT_REPORT_ID);
+    const section = sectionOf(report, 'EXTERIOR');
+    const foreign = await catchApiError(inspectorApi.presignedUrl(DRAFT_REPORT_ID, { sectionId: uuid(2222), fileName: 'x.jpg', contentType: 'image/jpeg' }));
+    expect(foreign.errorCode).toBe('SECTION_NOT_FOUND');
+    expect(section.id).not.toBe(uuid(2222));
+  });
+
+  it('confirm проверяет report, секцию и префикс s3key', async () => {
+    const { uploadUrl, s3Key } = await inspectorApi.presignedUrl(DRAFT_REPORT_ID, { fileName: 'x.jpg', contentType: 'image/jpeg' });
     await putToS3(uploadUrl, 'image/jpeg');
-    const err = await catchApiError(inspectorApi.confirmUpload(uuid(999), { sectionId: null, s3key: s3Key, kind: 'PHOTO' }));
-    expect(err.status).toBe(500);
+    const foreign = await catchApiError(inspectorApi.confirmUpload(FOREIGN_REPORT_ID, { sectionId: null, s3key: s3Key, kind: 'PHOTO' }));
+    expect(foreign.errorCode).toBe('REPORT_ACCESS_DENIED');
+    const wrongSection = await catchApiError(inspectorApi.confirmUpload(DRAFT_REPORT_ID, { sectionId: uuid(2222), s3key: s3Key, kind: 'PHOTO' }));
+    expect(wrongSection.errorCode).toBe('SECTION_NOT_FOUND');
+    const wrongPrefix = await catchApiError(inspectorApi.confirmUpload(DRAFT_REPORT_ID, { sectionId: null, s3key: `reports/${FOREIGN_REPORT_ID}/x.jpg`, kind: 'PHOTO' }));
+    expect(wrongPrefix.errorCode).toBe('MEDIA_NOT_FOUND');
+  });
+
+  it('presign отклоняет небезопасное имя и расширение, не совпадающее с contentType', async () => {
+    for (const fileName of ['../x.jpg', 'sub/x.jpg', 'x\\y.jpg', 'x..jpg']) {
+      const error = await catchApiError(inspectorApi.presignedUrl(DRAFT_REPORT_ID, { fileName, contentType: 'image/jpeg' }));
+      expect(error.errorCode).toBe('BAD_REQUEST');
+    }
+    const mismatch = await catchApiError(inspectorApi.presignedUrl(DRAFT_REPORT_ID, { fileName: 'x.png', contentType: 'image/jpeg' }));
+    expect(mismatch.errorCode).toBe('BAD_REQUEST');
   });
 });
 

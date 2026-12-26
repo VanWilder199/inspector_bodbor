@@ -32,8 +32,7 @@ export function formatPhone(normalized: string): string {
 }
 
 /**
- * Email обязателен на фронте, хотя `@Email` на бэкенде пропускает `null`: в БД `inspectors.email NOT NULL`,
- * и регистрация без email заканчивается 500, а не 400 (BE-4 ещё не сделан).
+ * Регистрационные поля валидируются здесь так же, как серверные `@NotBlank`, `@Pattern` и `@Email`.
  */
 export const registerSchema = z.object({
   fullName: z.string().trim().min(1, 'Укажите ФИО'),

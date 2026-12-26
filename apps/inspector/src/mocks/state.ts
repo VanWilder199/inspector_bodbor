@@ -23,7 +23,7 @@ export interface MockDb {
   /** s3Key → contentType из presigned-запроса: по нему «S3» проверяет `Content-Type` PUT-запроса. */
   presigned: Record<string, string>;
   /** s3Key, которые клиент реально загрузил PUT-ом: `confirm-upload` без них — `404 MEDIA_NOT_FOUND`. */
-  uploaded: Set<string>;
+  uploaded: Map<string, number>;
   /** Счётчик для id новых сущностей. */
   seq: number;
 }
@@ -51,7 +51,7 @@ function createDb(): MockDb {
     updatedAt: seed.updatedAt,
     submittedAt: seed.submittedAt,
     presigned: {},
-    uploaded: new Set(),
+    uploaded: new Map(),
     seq: 1000,
   };
 }

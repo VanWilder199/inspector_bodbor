@@ -12,6 +12,7 @@ export const errorMessages: Record<string, string> = {
   INSPECTOR_NOT_FOUND: 'Вы ещё не зарегистрированы',
   INSPECTOR_ALREADY_REGISTERED: 'Вы уже зарегистрированы',
   INSPECTOR_BANNED: 'Аккаунт заблокирован',
+  INSPECTOR_NOT_VERIFIED: 'Аккаунт ожидает подтверждения модератором',
   CAR_LISTING_NOT_FOUND: 'Объявление не найдено на av.by. Проверьте ссылку',
   PARSER_ERROR: 'Не удалось прочитать объявление av.by. Повторите позже',
   REPORT_NOT_FOUND: 'Отчёт не найден или удалён модератором',
@@ -21,6 +22,7 @@ export const errorMessages: Record<string, string> = {
   SECTION_NOT_FOUND: 'Секция не найдена',
   PANEL_NOT_FOUND: 'Неизвестная панель кузова',
   NOT_ALLOWDED_MEDIA_TYPE: 'Такой формат файла не поддерживается',
+  MEDIA_TOO_LARGE: 'Файл превышает допустимый размер: фото до 20 МиБ, видео до 1 ГиБ',
   // внутренний код: фронт сам перезагружает файл, пользователю показывать его не нужно
   MEDIA_NOT_FOUND: 'Файл не дошёл до хранилища, загрузим его заново',
   UNEXPECTED_ERROR: 'Ошибка хранилища, повторим автоматически',

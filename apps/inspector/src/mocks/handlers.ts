@@ -5,7 +5,6 @@ import type {
   MyReportListItem,
   MyReportStatus,
   ReportDto,
-  ReportSectionDto,
   ReportStatus,
   SectionItemDto,
 } from '@/api/types';
@@ -16,7 +15,7 @@ import { db, mockConfig, takeFailure, type MockFailure } from './state';
 
 /*
  * MSW-хендлеры, повторяющие бэкенд подборщика (PLAN_FRONTEND_MINIAPP.md, раздел 2): те же пути, те же проверки
- * в том же порядке, те же коды и формы ошибок — включая его дыры (например, медиа-эндпоинты не проверяют владельца отчёта).
+ * в том же порядке, те же коды и формы ошибок. Сверка актуальных эндпоинтов и правил выполняется по Java-контракту.
  * Префикс `/api` — как у клиента (`api/client.ts`). Ниже основных эндпоинтов — будущие контракты из раздела 5 (BE-5, BE-7, BE-15).
  */
 
@@ -31,6 +30,14 @@ const ALLOWED_CONTENT_TYPES = ['image/png', 'image/jpeg', 'video/mp4'];
 const REPORT_STATUSES: MyReportStatus[] = ['draft', 'pending_review', 'revision_required', 'published', 'deleted'];
 const EDITABLE: ReportStatus[] = ['draft', 'revision_required'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_RE = /^\+375\d{9}$/;
+const MAX_PHOTO_SIZE_BYTES = 20 * 1024 * 1024;
+const MAX_VIDEO_SIZE_BYTES = 1024 * 1024 * 1024;
+const MEDIA_EXTENSIONS: Record<string, readonly string[]> = {
+  'image/png': ['png'],
+  'image/jpeg': ['jpg', 'jpeg'],
+  'video/mp4': ['mp4'],
+};
 
 // ---------- Ответы ----------
 
@@ -103,6 +110,12 @@ function route(method: Method, pattern: string, resolver: HttpResponseResolver<P
     const path = pathOf(info.request);
 
     if (!info.request.headers.get(INIT_DATA_HEADER)) return securityError(path);
+
+    if (pattern.startsWith('/inspector/reports') || pattern.startsWith('/inspector/media')) {
+      if (!db.inspector) return appError(404, 'INSPECTOR_NOT_FOUND', 'Inspector not found', path);
+      if (db.inspector.status === 'banned') return appError(403, 'INSPECTOR_BANNED', 'Inspector is banned', path);
+      if (db.inspector.status !== 'verified') return appError(403, 'INSPECTOR_NOT_VERIFIED', 'Inspector account is not verified', path);
+    }
 
     const failure = takeFailure(key);
     if (failure) return failureResponse(failure, path);
@@ -202,12 +215,12 @@ const registerHandler = route('post', '/inspector/register', async ({ request })
 
   const errors: string[] = [];
   if (isBlank(body.fullName)) errors.push('fullName: must not be blank');
-  if (body.phone == null) errors.push('phone: must not be null');
-  if (body.email != null && !EMAIL_RE.test(String(body.email))) errors.push('email: must be a well-formed email address');
+  if (isBlank(body.phone)) errors.push('phone: must not be blank');
+  else if (!PHONE_RE.test(String(body.phone))) errors.push('phone: must match "^\\+375\\d{9}$"');
+  if (isBlank(body.email)) errors.push('email: must not be blank');
+  else if (!EMAIL_RE.test(String(body.email))) errors.push('email: must be a well-formed email address');
   if (errors.length > 0) return validationError(errors, path);
 
-  // `inspectors.email NOT NULL`: без email INSERT падает на ограничении БД раньше, чем сработает ON CONFLICT (BE-4)
-  if (body.email == null) return internalError(path);
   if (db.inspector) return appError(409, 'INSPECTOR_ALREADY_REGISTERED', 'Inspector already registered', path);
 
   const inspector: InspectorDto = {
@@ -249,8 +262,6 @@ const createReportHandler = route('post', '/inspector/reports', async ({ request
   if (isBlank(body.avbyUrl)) return validationError(['avbyUrl: must not be blank'], path);
 
   if (!db.inspector) return appError(404, 'INSPECTOR_NOT_FOUND', 'Inspector not found', path);
-  // проверяется только `banned`: `pending` создавать отчёты может (BE-3)
-  if (db.inspector.status === 'banned') return appError(403, 'INSPECTOR_BANNED', 'Inspector is banned', path);
   // строка не URL: `Jsoup.connect` бросает `IllegalArgumentException`, которую никто не ловит
   if (!isHttpUrl(String(body.avbyUrl))) return internalError(path);
 
@@ -414,7 +425,6 @@ const submitHandler = route('post', '/inspector/reports/:reportId/submit', ({ re
 });
 
 // ---------- Медиа ----------
-// В этих эндпоинтах нет `@AuthenticationPrincipal`: ни владелец, ни статус отчёта, ни префикс ключа не проверяются (BE-9).
 
 const presignedUrlHandler = route('post', '/inspector/media/presigned-url/:reportId', async ({ request, params }) => {
   const path = pathOf(request);
@@ -432,11 +442,23 @@ const presignedUrlHandler = route('post', '/inspector/media/presigned-url/:repor
     return appError(400, 'NOT_ALLOWDED_MEDIA_TYPE', 'Media type is not allowed', path);
   }
 
-  // `fileName` подставляется в ключ как есть (без санитизации)
   const reportId = String(params.reportId);
+  const report = requireEditableReport(reportId, path);
+  if (report instanceof Response) return report;
+  const sectionId = body.sectionId == null ? null : String(body.sectionId);
+  const section = sectionId === null ? undefined : report.sections.find((candidate) => candidate.id === sectionId);
+  if (sectionId !== null && !section) return appError(404, 'SECTION_NOT_FOUND', 'Section not found', path);
+  const fileName = String(body.fileName);
+  if (fileName.includes('/') || fileName.includes('\\') || fileName.includes('..')) {
+    return appError(400, 'BAD_REQUEST', 'Invalid file name', path);
+  }
+  const extension = fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase();
+  if (!MEDIA_EXTENSIONS[String(body.contentType)]?.includes(extension)) {
+    return appError(400, 'BAD_REQUEST', 'File extension does not match media type', path);
+  }
   const s3Key = body.sectionId
-    ? `reports/${reportId}/sections/${String(body.sectionId)}/${String(body.fileName)}`
-    : `reports/${reportId}/${String(body.fileName)}`;
+    ? `reports/${reportId}/sections/${sectionId}/${fileName}`
+    : `reports/${reportId}/${fileName}`;
   db.presigned[s3Key] = String(body.contentType);
 
   const uploadUrl = `${new URL(request.url).origin}${MOCK_S3_PREFIX}${s3Key}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=3600&X-Amz-SignedHeaders=content-type%3Bhost&X-Amz-Signature=mock`;
@@ -458,32 +480,37 @@ const confirmUploadHandler = route('post', '/inspector/media/confirm-upload/:rep
   if (body.kind == null) errors.push('kind: must not be null');
   if (errors.length > 0) return validationError(errors, path);
 
+  const reportId = String(params.reportId);
+  const report = requireEditableReport(reportId, path);
+  if (report instanceof Response) return report;
+  const sectionId = body.sectionId == null ? null : String(body.sectionId);
+  const section = sectionId === null ? undefined : report.sections.find((candidate) => candidate.id === sectionId);
+  if (sectionId !== null && !section) return appError(404, 'SECTION_NOT_FOUND', 'Section not found', path);
+
   // `HEAD` объекта в S3: загрузка (PUT) не дошла или ключ не тот
   const s3Key = String(body.s3key);
   if (!db.uploaded.has(s3Key)) return appError(404, 'MEDIA_NOT_FOUND', 'Media not found', path);
 
-  // нарушение внешнего ключа при INSERT — 500 (несуществующий reportId или sectionId)
-  const reportId = String(params.reportId);
-  if (!db.reports[reportId]) return internalError(path);
-  const sectionId = body.sectionId == null ? null : String(body.sectionId);
-  let section: ReportSectionDto | undefined;
-  if (sectionId !== null) {
-    section = Object.values(db.reports)
-      .flatMap((report) => report.sections)
-      .find((candidate) => candidate.id === sectionId);
-    if (!section) return internalError(path);
-  }
+  const expectedPrefix = sectionId === null
+    ? `reports/${reportId}/`
+    : `reports/${reportId}/sections/${sectionId}/`;
+  const remainder = s3Key.startsWith(expectedPrefix) ? s3Key.slice(expectedPrefix.length) : '';
+  if (!remainder || remainder.includes('/')) return appError(404, 'MEDIA_NOT_FOUND', 'Media not found', path);
 
-  // Не идемпотентно: уникальности на `s3_key` нет, повторный confirm создаёт вторую запись. `mediaId` в ответе нет.
   const kind = String(body.kind) as 'PHOTO' | 'VIDEO';
-  const media = { id: nextId(), kind, s3Key, status: kind === 'PHOTO' ? ('uploaded' as const) : ('pending' as const), orderNo: 0 };
-  (section ? section.media : db.reports[reportId].globalMedia).push(media);
+  const sizeLimit = kind === 'PHOTO' ? MAX_PHOTO_SIZE_BYTES : MAX_VIDEO_SIZE_BYTES;
+  if ((db.uploaded.get(s3Key) ?? 0) > sizeLimit) return appError(400, 'MEDIA_TOO_LARGE', 'Media too large', path);
+  const targetMedia = section ? section.media : report.globalMedia;
+  // Префикс ключа уже проверен и однозначно задаёт отчёт и секцию.
+  if (targetMedia.some((media) => media.s3Key === s3Key)) return noContent();
+  const orderNo = targetMedia.reduce((max, media) => Math.max(max, media.orderNo), -1) + 1;
+  targetMedia.push({ id: nextId(), kind, s3Key, status: kind === 'PHOTO' ? 'uploaded' : 'pending', orderNo });
   touch(reportId);
   return noContent();
 });
 
 /** «S3»: принимает PUT по presigned URL. `Content-Type` должен совпасть с подписанным (иначе 403, как у настоящего S3). */
-const s3PutHandler = http.put(`${MOCK_S3_PREFIX}*`, ({ request }) => {
+const s3PutHandler = http.put(`${MOCK_S3_PREFIX}*`, async ({ request }) => {
   const s3Key = decodeURIComponent(new URL(request.url).pathname.slice(MOCK_S3_PREFIX.length));
   const signed = db.presigned[s3Key];
   const xml = { 'Content-Type': 'application/xml' };
@@ -491,7 +518,7 @@ const s3PutHandler = http.put(`${MOCK_S3_PREFIX}*`, ({ request }) => {
   if (request.headers.get('Content-Type') !== signed) {
     return new HttpResponse('<Error><Code>SignatureDoesNotMatch</Code></Error>', { status: 403, headers: xml });
   }
-  db.uploaded.add(s3Key);
+  db.uploaded.set(s3Key, (await request.blob()).size);
   return new HttpResponse(null, { status: 200, headers: { ETag: '"mock-etag"' } });
 });
 

@@ -15,7 +15,7 @@ interface InspectorGateProps {
  * Гейт над роутами, которым нужен профиль подборщика. Один и тот же `GET /inspector/` (кеш `useInspector`) решает всё:
  * незарегистрированный уходит на `/register`, `pending` — на `/pending`, `banned` — на `/banned`, `verified` — на `/reports`.
  * Гейт стоит на роуте, а не на экране, поэтому прямая ссылка и `startapp` попадают под него так же, как переход из приложения:
- * `pending` не откроет мастер, даже если бэкенд его пока не останавливает (BE-3).
+ * Сервер также запрещает pending аккаунтам работать с отчётами и медиа.
  */
 export function InspectorGate({ allow }: InspectorGateProps) {
   const { data, error, refetch, isFetching } = useInspector();

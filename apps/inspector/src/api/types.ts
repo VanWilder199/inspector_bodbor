@@ -45,7 +45,7 @@ export interface InspectorDto {
   status: InspectorStatus;
 }
 
-/** `email` на бэкенде `@Email` без `@NotBlank`, но без него регистрация падает с 500 (BE-4) — поэтому на фронте он обязателен. */
+/** Поля регистрации соответствуют `@NotBlank`, `@Pattern` и `@Email` на бэкенде. */
 export interface RegisterInspectorRequest {
   fullName: string;
   phone: string;

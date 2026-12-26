@@ -55,7 +55,7 @@ export const inspectorApi = {
   presignedUrl: (reportId: string, body: PresignedUrlRequest) =>
     apiFetch<PresignedUrlResponse>(`/inspector/media/presigned-url/${id(reportId)}`, json('POST', body)),
 
-  /** Не идемпотентен: повтор создаёт второе фото. После сбоя сначала перечитать отчёт и поискать `s3Key` (3.4). */
+  /** Повторный confirm идемпотентен по паре reportId + s3key. */
   confirmUpload: (reportId: string, body: ConfirmUploadRequest) =>
     apiFetch(`/inspector/media/confirm-upload/${id(reportId)}`, json('POST', body)),
 };

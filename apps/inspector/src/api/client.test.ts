@@ -153,11 +153,12 @@ describe('форма B: ошибки Spring MVC без errorCode', () => {
     expect(err.fieldErrors).toBeUndefined();
   });
 
-  it('500 INTERNAL_SERVER_ERROR (регистрация без email)', async () => {
+  it('400 BAD_REQUEST (регистрация без обязательного email)', async () => {
     mockControl.setInspector(null);
-    const err = await catchApiError(inspectorApi.register({ fullName: 'Иван', phone: '+375291111111' } as never));
-    expect(err.status).toBe(500);
-    expect(err.errorCode).toBe('INTERNAL_SERVER_ERROR');
+    const err = await catchApiError(inspectorApi.register({ fullName: 'Иван', phone: '+375291111111', email: '' }));
+    expect(err.status).toBe(400);
+    expect(err.errorCode).toBe('BAD_REQUEST');
+    expect(err.fieldErrors).toEqual({ email: 'must not be blank' });
   });
 
   it('ответ прокси не в JSON (HTML 502) → ApiError без errorCode', async () => {

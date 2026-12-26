@@ -97,7 +97,7 @@ describe('три шага: presigned → PUT → confirm', () => {
     server.use(
       http.put(PUT_URL, ({ request }) => {
         headers.push(request.headers);
-        db.uploaded.add(decodeURIComponent(new URL(request.url).pathname.slice(MOCK_S3_PREFIX.length)));
+        db.uploaded.set(decodeURIComponent(new URL(request.url).pathname.slice(MOCK_S3_PREFIX.length)), 1);
         return new HttpResponse(null, { status: 200 });
       }),
     );
